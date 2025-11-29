@@ -21,7 +21,7 @@ import tempfile
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (AppendEnvironmentVariable, DeclareLaunchArgument, ExecuteProcess,
-                            ForEach, GroupAction, IncludeLaunchDescription, LogInfo,
+                            GroupAction, IncludeLaunchDescription, LogInfo,
                             OpaqueFunction, RegisterEventHandler)
 from launch.conditions import IfCondition
 from launch.event_handlers import OnShutdown
@@ -50,13 +50,16 @@ def count_robots(context: LaunchContext) -> list[LogInfo]:
     return [LogInfo(msg=[log_msg])]
 
 
-def generate_robot_actions(name: str = '', pose: dict[str, float] = {}) -> list[GroupAction]:
+def generate_robot_actions(context: LaunchContext, robot_data: dict) -> list:
     """Generate the actions to launch a robot with the given name and pose."""
+    name = robot_data.get('name', '')
+    pose = robot_data.get('pose', {})
+    
     bringup_dir = get_package_share_directory('slam_toolbox_multi_robot_demo')
     launch_dir = os.path.join(bringup_dir, 'launch')
-    use_rviz = LaunchConfiguration('use_rviz')
-    rviz_config_file = LaunchConfiguration('rviz_config')
-    use_robot_state_pub = LaunchConfiguration('use_robot_state_pub')
+    use_rviz = LaunchConfiguration('use_rviz').perform(context)
+    rviz_config_file = LaunchConfiguration('rviz_config').perform(context)
+    use_robot_state_pub = LaunchConfiguration('use_robot_state_pub').perform(context)
 
     # Define commands for launching the navigation instances
     group = GroupAction(
@@ -116,6 +119,28 @@ def generate_robot_actions(name: str = '', pose: dict[str, float] = {}) -> list[
             ]
         )
     return [group]
+
+
+def launch_robots(context: LaunchContext) -> list:
+    """Parse robots argument and generate launch actions for each robot."""
+    robots_str = LaunchConfiguration('robots').perform(context).strip()
+    actions = []
+    
+    if not robots_str:
+        return [LogInfo(msg=['No robots provided in the launch argument.'])]
+    
+    try:
+        robots_list = [yaml.safe_load(robot.strip()) for robot in
+                       robots_str.split(';') if robot.strip()]
+        
+        for robot_data in robots_list:
+            robot_actions = generate_robot_actions(context, robot_data)
+            actions.extend(robot_actions)
+            
+    except yaml.YAMLError as e:
+        return [LogInfo(msg=[f'Error parsing the robots launch argument: {e}'])]
+    
+    return actions
 
 
 def generate_launch_description() -> LaunchDescription:
@@ -187,19 +212,19 @@ def generate_launch_description() -> LaunchDescription:
     world_sdf_xacro = ExecuteProcess(
         cmd=['xacro', '-o', world_sdf, ['headless:=', 'False'], world])
     start_gazebo_cmd = ExecuteProcess(
-        cmd=['gz', 'sim', '-r', '-s', world_sdf],
+        cmd=['ign', 'gazebo', '-r', '-s', world_sdf],
         output='screen',
     )
 
     start_gazebo_client = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
-            os.path.join(get_package_share_directory('ros_gz_sim'),
+            os.path.join(get_package_share_directory('ros_ign_gazebo'),
                          'launch',
-                         'gz_sim.launch.py')
+                         'ign_gazebo.launch.py')
         ),
         condition=IfCondition(PythonExpression(
             [' not ', headless])),
-        launch_arguments={'gz_args': ['-v4 -g ']}.items(),
+        launch_arguments={'ign_args': ['-v4 -g ']}.items(),
     )
 
     remove_temp_sdf_file = RegisterEventHandler(event_handler=OnShutdown(
@@ -246,6 +271,6 @@ def generate_launch_description() -> LaunchDescription:
     )
 
     ld.add_action(OpaqueFunction(function=count_robots))
-    ld.add_action(ForEach(LaunchConfiguration('robots'), function=generate_robot_actions))
+    ld.add_action(OpaqueFunction(function=launch_robots))
 
     return ld
